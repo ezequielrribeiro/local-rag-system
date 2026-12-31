@@ -1,205 +1,190 @@
 # Local Multi-Layer RAG System
 
-RAG system local para documentação de usuário, código PHP/Python/JavaScript e tickets de suporte. Embeddings com `bge-m3`, busca híbrida (BM25 + vetorial) e inferência via Ollama.
+![Python](https://img.shields.io/badge/python-3.13%2B-blue)
+![Ollama](https://img.shields.io/badge/LLM-Ollama%20local-black)
+[![Licença MIT](https://img.shields.io/badge/licença-MIT-green)](LICENSE)
+
+**Sistema RAG 100% local para consultar a documentação e o código da sua
+empresa sem mandar nada para a nuvem.** Indexa três domínios separados —
+documentação do usuário, código/wikis técnicas (PHP/Python/JavaScript) e
+tickets de suporte — com busca híbrida (BM25 + vetorial) e geração via
+[Ollama](https://ollama.com) na própria máquina.
+
+Projeto construído para aprendizado e uso real: cada decisão (chunking por
+linguagem, roteamento por domínio, API somente de recuperação) está
+documentada abaixo e coberta por testes.
+
+<!-- TODO(portfólio): screenshot do REPL respondendo com fontes aqui -->
+
+## Destaques
+
+- **Chunking que respeita código** — Python dividido pela AST (`def`/`class`,
+  com sub-divisão sem perder linhas), PHP por blocos `<?php`, JavaScript por
+  separadores de declaração; Markdown e PDF com overlap.
+- **Busca híbrida** — embeddings `bge-m3` (`sentence-transformers`) combinados
+  com BM25, com pré-filtro por metadados e ingestão incremental.
+- **Roteamento por domínio** — a consulta é direcionada automaticamente
+  (user/tech/support) por keywords, ou você força o filtro.
+- **API REST somente de recuperação** — `POST /api/search` devolve os chunks
+  sem chamar o LLM: continua no ar com o Ollama desligado e nunca faz fallback
+  silencioso para geração.
+- **CLI completa** — ingestão, consulta única, REPL interativo com troca de
+  modelo/domínio e integração com clipboard (montar o prompt e colar em
+  qualquer LLM, se preferir).
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    subgraph Fontes
+        U[data/raw/user<br/>docs do usuário]
+        T[data/raw/tech<br/>código PHP/Py/JS · wikis]
+        S[data/raw/support<br/>tickets]
+    end
+    U --> ING[Ingestão<br/>chunkers por linguagem]
+    T --> ING
+    S --> ING
+    ING --> IDX[(Índice local<br/>bge-m3 + BM25)]
+    Q[Consulta] --> ROUTER[Roteador de domínio<br/>keywords]
+    ROUTER --> RET[Busca híbrida<br/>pré-filtro por metadados]
+    IDX --> RET
+    RET --> CLI[CLI / REPL]
+    RET --> API[API REST<br/>somente recuperação]
+    CLI --> OLL[Ollama local<br/>geração com fontes]
+```
+
+## Decisões de engenharia
+
+- **Domínios separados desde a ingestão** (`user`/`tech`/`support`): a mesma
+  pergunta ("como altero a senha?") tem respostas diferentes para usuário final
+  e para suporte — misturar tudo num índice só degrada as duas.
+- **Chunk de código por estrutura, não por tamanho**: cortar uma função no meio
+  destrói o contexto que o embedding precisa capturar; por isso AST no Python
+  e blocos naturais nas outras linguagens, ignorando `vendor/`,
+  `node_modules/`, builds e bundles minificados.
+- **Recuperação e geração desacopladas**: a API é *retrieval-only* por
+  especificação (REQ-F08) — quem consome decide o que fazer com os chunks, e a
+  busca pode ser testada e medida sem LLM no caminho.
+- **Tudo local, inclusive o modelo**: embeddings e geração rodam na máquina;
+  o custo é RAM/disco, o ganho é privacidade e zero custo por consulta.
 
 ## Requisitos
 
 - Python 3.13+
-- [Ollama](https://ollama.com) com modelo baixado (ex: `ollama pull llama3.2`)
+- [Ollama](https://ollama.com) com um modelo baixado (ex.: `ollama pull llama3.2`)
 
-O modelo de embedding `bge-m3` (`sentence-transformers`) é baixado automaticamente no primeiro `ingest`.
+O modelo de embedding `bge-m3` é baixado automaticamente no primeiro `ingest`.
 
 ## Instalação
 
 ```bash
 python -m venv .venv
-.venv\Scripts\activate     # Windows
+.venv\Scripts\activate     # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements.txt
-```
-
-Para rodar os testes, instale também as dependências de desenvolvimento:
-
-```bash
-pip install -r requirements-dev.txt
-pytest tests/ -v
-```
-
-Crie os diretórios de dados antes do primeiro uso:
-
-```bash
-mkdir data\raw\user data\raw\tech data\raw\support data\processed data\vector_db
+mkdir data/raw/user data/raw/tech data/raw/support data/processed data/vector_db
 ```
 
 ## Uso
 
-### 1. Coloque documentos em `data/raw/`
+### 1. Coloque os documentos em `data/raw/`
 
-```
+```text
 data/raw/
 ├── user/       # PDFs e .md de documentação do usuário
 ├── tech/       # Código PHP/Python/JS e wikis técnicas (.md)
-└── support/    # Tickets de suporte (.pdf,.md)
+└── support/    # Tickets de suporte (.pdf, .md)
 ```
 
 Formatos suportados: `.md`, `.pdf`, `.php`, `.py`, `.js`.
 
-O chunking de código usa limites por linguagem — PHP por blocos `<?php`, Python pela
-AST (`def`/`class`) e JavaScript por separadores de declaração. Arquivos de terceiros
-e artefatos de build são ignorados: `/vendor`, `/node_modules`, `/.venv`, `/venv`,
-`/__pycache__`, `/site-packages`, `/dist`, `/build`, `/.next`, `/coverage`,
-`*.min.js`, `*.bundle.js` e `*.pack.js`.
-
 ### 2. Ingestão
-
-Processa, chunkifica e indexa todos os documentos:
 
 ```bash
 python main.py ingest
 ```
 
+Processa, chunkifica e indexa todos os documentos (incremental: só o que mudou
+é reprocessado).
+
 ### 3. Consultas
 
-**Modo interativo (REPL):**
-
 ```bash
-python main.py chat
-```
-
-Comandos disponíveis no REPL:
-
-| Comando | Descrição |
-|---|---|
-| `/help` | Lista comandos |
-| `/clear` | Limpa a tela |
-| `/model` | Mostra modelo atual |
-| `/model <nome>` | Troca modelo (ex: `/model llama3.2`) |
-| `/doc-type` | Mostra filtro de domínio |
-| `/doc-type <modo>` | Define filtro: `auto`, `user`, `tech`, `support` |
-| `/paste` | Lê clipboard como contexto extra |
-| `/paste <query>` | Lê clipboard e executa query |
-| `/clip` | Copia prompt completo ao clipboard (sem chamar LLM) |
-| `/clip <query>` | Copia prompt completo ao clipboard (sem chamar LLM) |
-| `/quit` ou `/exit` | Sai do modo interativo (libera RAM) |
-| `/reset` | Limpa RAM + apaga banco vetorial e chunks do disco |
-
-**Consulta única:**
-
-```bash
+python main.py chat                                   # REPL interativo
 python main.py query "Como alterar a senha?"
 python main.py query "Função de login no PHP" --doc-type tech
-python main.py query "O que esse código faz?" --paste
-python main.py query "Explique isso" --clipboard          # Copia prompt ao clipboard
+python main.py query "O que esse código faz?" --paste  # clipboard como contexto
+python main.py query "Explique isso" --clipboard      # só monta o prompt e copia
 ```
+
+Comandos do REPL: `/help`, `/clear`, `/model [nome]`, `/doc-type [auto|user|tech|support]`,
+`/paste [query]`, `/clip [query]`, `/quit`, `/reset` (libera RAM e apaga o índice).
 
 ### 4. API REST (busca)
 
-Serve a busca híbrida via HTTP, sem chamar o LLM (apenas recuperação de chunks). Docs
-interativas (Swagger) ficam em `http://127.0.0.1:8000/docs`.
-
 ```bash
-python main.py serve                              # 127.0.0.1:8000
-python main.py serve --host 127.0.0.1 --port 8080
+python main.py serve    # http://127.0.0.1:8000 · Swagger em /docs
 ```
-
-**Endpoints:**
 
 | Método | Rota | Descrição |
 |---|---|---|
 | `GET` | `/health` | Status do índice (carregado? nº de chunks) |
 | `POST` | `/api/search` | Busca híbrida; retorna chunks recuperados (sem LLM) |
 
-A API é **somente recuperação** (spec REQ-F08): ela não consulta o LLM e não importa o módulo do cliente de LLM. A geração de resposta existe apenas no CLI (`query` e REPL). Na prática, isso significa que a API continua no ar com o Ollama desligado — falhas de recuperação retornam `503` (índice ausente) ou `422` (query vazia), nunca um fallback para geração.
-
-**Exemplos:**
-
 ```bash
-# Health check
-curl -s http://127.0.0.1:8000/health
-
-# Busca simples (rota de domínio automática por keywords)
 curl -s -X POST http://127.0.0.1:8000/api/search \
   -H 'Content-Type: application/json' \
-  -d '{"query":"Função de login no PHP"}'
-
-# Filtro explícito por domínio
-curl -s -X POST http://127.0.0.1:8000/api/search \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"Como alterar a senha?","doc_type":"user"}'
-
-# Definir top_k
-curl -s -X POST http://127.0.0.1:8000/api/search \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"bug no checkout","top_k":10}'
+  -d '{"query":"Função de login no PHP","doc_type":"tech","top_k":10}'
 ```
 
-**Corpo de resposta** (`POST /api/search`):
-
-```json
-{
-  "query": "Função de login no PHP",
-  "doc_type_used": "tech",
-  "routed_to": ["tech", "support"],
-  "count": 5,
-  "results": [
-    {
-      "chunk_id": "...",
-      "page_content": "...",
-      "metadata": {
-        "source": "...", "filename": "...", "doc_type": "tech",
-        "format": "php_code", "chunk_index": 0,
-        "detected_functions": ["login"]
-      }
-    }
-  ]
-}
-```
-
-`doc_type` aceita `auto` (padrão), `user`, `tech`, `support`. Se não houver um índice
-(`data/vector_db/`), a API responde `503` — rode `python main.py ingest` primeiro.
-Requisições com `query` vazia respondem `422`.
+Sem índice (`data/vector_db/`), a API responde `503` — rode `ingest` primeiro.
+Query vazia responde `422`.
 
 ## Estrutura
 
-```
+```text
 src/
 ├── models.py              # Contrato DocumentChunk
 ├── ingestion/
-│   ├── chunkers.py        # Chunkers: PHP, Markdown, PDF
-│   └── pipeline.py        # Orquestrador de ingestão
+│   ├── chunkers.py        # Chunkers: PHP, Python (AST), JS, Markdown, PDF
+│   └── pipeline.py        # Orquestrador de ingestão (incremental)
 ├── retrieval/
 │   ├── vector_store.py    # Busca híbrida (bge-m3 + BM25)
 │   └── router.py          # Roteamento por keywords
 ├── generation/
 │   ├── prompts.py         # Templates de prompt por domínio
 │   └── llm_client.py      # Cliente Ollama (HTTP + streaming)
-├── cli/
-│   └── repl.py            # Modo interativo (prompt_toolkit + rich)
-├── clipboard/
-│   └── loader.py          # Leitura e chunk do clipboard
-└── api/
-    ├── app.py             # Factory FastAPI (app + rotas)
-    ├── service.py         # RAGSearchService (cache do vector store)
-    ├── schemas.py         # Models Pydantic de busca
-    └── config.py          # Carregamento de config com cache
+├── cli/repl.py            # Modo interativo (prompt_toolkit + rich)
+├── clipboard/loader.py    # Leitura e chunk do clipboard
+└── api/                   # FastAPI: app, service, schemas, config
 ```
 
-## Gerenciamento de Memória
+## Testes
 
-| Ação | O que libera |
-|---|---|
-| `/quit`, `/exit` ou `Ctrl+D` | Libera da RAM: modelo `bge-m3`, embeddings, índice BM25, chunks |
-| `/reset` | Libera RAM + apaga `data/vector_db/` e `data/processed/chunks.json` do disco |
+```bash
+pip install -r requirements-dev.txt
+pytest tests/ -v
+```
 
-Após `/reset`, execute `python main.py ingest` para reindexar os documentos.
+A suíte cobre chunking (incl. fronteiras de AST), recuperação, ingestão
+incremental e a API — incluindo a garantia de que a API permanece
+somente-recuperação.
 
 ## Configuração
 
-Edite `config.yaml` para alterar modelo de embedding, modelo LLM, `top_k`, etc.
+Edite `config.yaml` para modelo de embedding, modelo LLM, `top_k` e o bloco
+`server` (host/porta padrão da API, sobrescritos por `--host`/`--port`).
 
-O bloco `server` define os valores padrão da API REST (sobrescritos por `--host`/`--port` na linha de comando):
+## Limitações atuais e próximos passos
 
-```yaml
-server:
-  host: 127.0.0.1
-  port: 8000
-```
+- Sem CI ainda e dependências via `requirements.txt` (migrar para
+  `pyproject.toml` + `uv` está no roadmap).
+- Qualidade de recuperação ainda não medida com um conjunto de avaliação
+  (recall@k) — hoje a validação é por testes e uso.
+- Roteamento de domínio por keywords; um classificador leve pode melhorar os
+  casos ambíguos.
+- Ingestão pensada para um operador local; sem autenticação na API (rode em
+  loopback).
+
+## Licença
+
+MIT.
