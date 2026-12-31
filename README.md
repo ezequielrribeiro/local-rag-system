@@ -14,7 +14,7 @@ Projeto construído para aprendizado e uso real: cada decisão (chunking por
 linguagem, roteamento por domínio, API somente de recuperação) está
 documentada abaixo e coberta por testes.
 
-<!-- TODO(portfólio): screenshot do REPL respondendo com fontes aqui -->
+![Busca híbrida local via API, retornando trechos do manual e de um ticket de suporte (dados de demonstração)](docs/assets/local-rag-system.png)
 
 ## Destaques
 
